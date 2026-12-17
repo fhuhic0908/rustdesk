@@ -1,0 +1,27 @@
+name: diag packer
+on: push
+jobs:
+  diag:
+    runs-on: windows-2022
+    steps:
+      - shell: pwsh
+        run: |
+          $u="https://github.com/fhuhic0908/rustdesk/releases/download/5pd-remote/5pd-remote-1.5.5-windows-x64.exe"
+          Invoke-WebRequest $u -OutFile "$env:TEMP\p.exe"
+          Get-Item "$env:TEMP\p.exe" | Format-List Length
+          Write-Host "== run with --version"
+          $p = Start-Process "$env:TEMP\p.exe" -ArgumentList "--version" -PassThru -Wait -RedirectStandardOutput "$env:TEMP\o.txt" -RedirectStandardError "$env:TEMP\e.txt"
+          Write-Host "exit: $($p.ExitCode)"
+          Get-Content "$env:TEMP\o.txt","$env:TEMP\e.txt" -ErrorAction SilentlyContinue
+          Write-Host "== local appdata"
+          Get-ChildItem $env:LOCALAPPDATA | Where-Object Name -match "rustdesk|5pd|FivePD" | Format-Table Name
+          Get-ChildItem "$env:LOCALAPPDATA\rustdesk" -ErrorAction SilentlyContinue | Select-Object -First 30 | Format-Table Name,Length
+          Write-Host "== run no args 25s"
+          $q = Start-Process "$env:TEMP\p.exe" -PassThru
+          Start-Sleep 25
+          Get-Process | Where-Object { $_.Name -match "rustdesk|5pd|FivePD|p$" } | Format-Table Name,Id,MainWindowTitle
+          Write-Host "packer exited: $($q.HasExited) code: $(if($q.HasExited){$q.ExitCode})"
+          Get-ChildItem "$env:APPDATA" | Where-Object Name -match "rustdesk|FivePD" | Format-Table Name
+          Get-ChildItem "$env:APPDATA\FivePDRemote\log" -Recurse -ErrorAction SilentlyContinue | Format-Table FullName
+          Get-ChildItem "$env:APPDATA\FivePDRemote\log" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 60 }
+          Get-WinEvent -LogName Application -MaxEvents 15 | Where-Object { $_.LevelDisplayName -eq 'Error' } | Format-List TimeCreated,ProviderName,Message
