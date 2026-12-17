@@ -125,7 +125,8 @@ for s in steps:
 win = head + [l for s in new_steps for l in s]
 
 # --- macOS
-mac = [l.replace("os: macos-26,", "os: macos-15,") for l in job("build-for-macOS")]
+# Apple silicon runners never get assigned to this account; the Intel build runs on M-series Macs via Rosetta 2.
+mac = drop_matrix_entry(job("build-for-macOS"), "aarch64-apple-darwin")
 head, steps = split_steps(mac)
 new_steps = []
 for s in steps:
