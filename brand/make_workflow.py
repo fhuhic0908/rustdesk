@@ -125,7 +125,7 @@ for s in steps:
 win = head + [l for s in new_steps for l in s]
 
 # --- macOS
-mac = job("build-for-macOS")
+mac = [l.replace("os: macos-26,", "os: macos-15,") for l in job("build-for-macOS")]
 head, steps = split_steps(mac)
 new_steps = []
 for s in steps:
