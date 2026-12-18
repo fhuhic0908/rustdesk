@@ -96,6 +96,19 @@ BRAND_STEP = [
     "",
 ]
 
+# Without an Apple certificate the bundle is left with a broken ad-hoc signature
+# (files are added after Xcode signs it), which macOS reports as "damaged".
+ADHOC_SIGN_STEP = [
+    "      - name: Re-sign app ad-hoc (no Apple certificate)",
+    "        if: env.UPLOAD_ARTIFACT == 'true' && env.MACOS_P12_BASE64 == null",
+    "        run: |",
+    f"          codesign --force --deep --sign - ./flutter/build/macos/Build/Products/Release/{APP}.app",
+    f"          codesign --verify --deep --strict --verbose=2 ./flutter/build/macos/Build/Products/Release/{APP}.app",
+    "",
+]
+
+ONLY_MAC_IF = "    if: ${{ !inputs.only-macos }}"
+
 # --- bridge and topmost window helper
 bridge = drop_needs(job("generate-bridge"))
 topmost = drop_matrix_entry(drop_needs(job("build-RustDeskTempTopMostWindow")), "ARM64")
@@ -125,6 +138,8 @@ for s in steps:
         s = [l.replace("./SignOutput/rustdesk-*.exe", "./SignOutput/5pd-remote-*.exe") for l in s]
     new_steps.append(s)
 win = head + [l for s in new_steps for l in s]
+win.insert(1, ONLY_MAC_IF)
+topmost.insert(1, ONLY_MAC_IF)
 
 # --- macOS
 # Apple silicon runners never get assigned to this account; the Intel build runs on M-series Macs via Rosetta 2.
@@ -137,6 +152,8 @@ for s in steps:
         continue
     if n == "Build rustdesk":
         new_steps.append(BRAND_STEP)
+    if n == "create unsigned dmg":
+        new_steps.append(ADHOC_SIGN_STEP)
     s = [l.replace("RustDesk.app", f"{APP}.app")
           .replace("/Contents/MacOS/RustDesk ", f"/Contents/MacOS/{APP} ") for l in s]
     if n == "Rename rustdesk":
@@ -162,6 +179,9 @@ header = [
     "      upload-tag:",
     "        type: string",
     '        default: "5pd-remote"',
+    "      only-macos:",
+    "        type: boolean",
+    "        default: false",
     "      publish-update-metadata:",
     "        type: boolean",
     "        default: false",

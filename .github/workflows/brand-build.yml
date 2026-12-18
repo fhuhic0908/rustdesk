@@ -10,6 +10,9 @@ on:
       upload-tag:
         type: string
         default: "5pd-remote"
+      only-macos:
+        type: boolean
+        default: false
       publish-update-metadata:
         type: boolean
         default: false
@@ -84,6 +87,7 @@ jobs:
       use-cache: ${{ !inputs.upload-artifact }}
 
   build-RustDeskTempTopMostWindow:
+    if: ${{ !inputs.only-macos }}
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     strategy:
       fail-fast: false
@@ -101,6 +105,7 @@ jobs:
       target_version: Windows10
 
   build-for-windows-flutter:
+    if: ${{ !inputs.only-macos }}
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
@@ -677,6 +682,12 @@ jobs:
             echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
           fi
           ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+
+      - name: Re-sign app ad-hoc (no Apple certificate)
+        if: env.UPLOAD_ARTIFACT == 'true' && env.MACOS_P12_BASE64 == null
+        run: |
+          codesign --force --deep --sign - ./flutter/build/macos/Build/Products/Release/FivePDRemote.app
+          codesign --verify --deep --strict --verbose=2 ./flutter/build/macos/Build/Products/Release/FivePDRemote.app
 
       - name: create unsigned dmg
         if: env.UPLOAD_ARTIFACT == 'true'
