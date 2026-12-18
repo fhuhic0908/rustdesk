@@ -1,0 +1,107 @@
+# Smoke-tests the published macOS DMG the way an end user gets it.
+name: Test 5pd Remote macOS DMG
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        default: "5pd-remote"
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    env:
+      APP: FivePDRemote
+      SERVER: rs.5pd.kr
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Environment
+        run: sw_vers; uname -m; date
+
+      - name: Download DMG like a browser (quarantined)
+        run: |
+          set -e
+          NAME=$(gh release view "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -E 'macos-.*\.dmg$' | head -1)
+          echo "asset: $NAME"
+          gh release download "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" -p "$NAME" -O app.dmg
+          xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Google Chrome;" app.dmg
+          xattr -l app.dmg
+
+      - name: "Case 1: bundle signature is intact (otherwise macOS says 'damaged')"
+        run: |
+          set -e
+          hdiutil attach -nobrowse -mountpoint /Volumes/5pd app.dmg
+          ls -la /Volumes/5pd
+          codesign --verify --deep --strict --verbose=2 "/Volumes/5pd/$APP.app"
+          codesign -dvv "/Volumes/5pd/$APP.app" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier|Format"
+
+      - name: "Case 2: Gatekeeper verdict for a downloaded copy"
+        run: |
+          ditto "/Volumes/5pd/$APP.app" "/Applications/$APP.app"
+          xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Google Chrome;" "/Applications/$APP.app"
+          OUT=$(spctl --assess --type execute -vv "/Applications/$APP.app" 2>&1 || true)
+          echo "$OUT"
+          if echo "$OUT" | grep -qiE "damaged|sealed resource|invalid signature"; then
+            echo "::error::Gatekeeper reports a broken signature; users will see 'damaged'"; exit 1
+          fi
+          echo "OK: no broken-signature verdict (unsigned apps are expected to be 'rejected' = unidentified developer)"
+
+      - name: "Case 3: bundle layout matches what the app expects"
+        run: |
+          set -e
+          P="/Applications/$APP.app/Contents"
+          test -x "$P/MacOS/$APP" && echo "main binary ok"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$P/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$P/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleName" "$P/Info.plist"
+          ls "$P/MacOS"
+          lipo -archs "$P/MacOS/$APP"
+
+      - name: "Case 4: installed app starts and registers with rs.5pd.kr"
+        run: |
+          xattr -dr com.apple.quarantine "/Applications/$APP.app"
+          "/Applications/$APP.app/Contents/MacOS/$APP" > run-installed.txt 2>&1 &
+          echo $! > pid
+          for i in $(seq 1 30); do
+            sleep 3
+            if grep -rqs "Generated id\|ID is valid\|register_pk" ~/Library/Logs/$APP 2>/dev/null; then break; fi
+          done
+          sleep 5
+          echo "--- log"
+          find ~/Library/Logs/$APP -name '*.log' -exec tail -n 60 {} \; 2>/dev/null || true
+          grep -rhs "start rendezvous mediator of" ~/Library/Logs/$APP | tail -1
+          grep -rqs "start rendezvous mediator of $SERVER" ~/Library/Logs/$APP || { echo "::error::app did not use $SERVER"; exit 1; }
+          grep -rqs "Latency of\|Got nat response" ~/Library/Logs/$APP || { echo "::error::no answer from $SERVER"; exit 1; }
+          echo "OK: talked to $SERVER"
+          kill $(cat pid) 2>/dev/null || true
+          pkill -f "$APP.app" || true
+
+      - name: "Case 5: running straight from the DMG (one-time support)"
+        run: |
+          rm -rf ~/Library/Logs/$APP
+          "/Volumes/5pd/$APP.app/Contents/MacOS/$APP" > run-dmg.txt 2>&1 &
+          echo $! > pid2
+          sleep 40
+          grep -rqs "start rendezvous mediator of $SERVER" ~/Library/Logs/$APP && echo "OK: runs from DMG" || { echo "::error::did not start from DMG"; find ~/Library/Logs/$APP -name '*.log' -exec tail -n 40 {} \; ; exit 1; }
+          kill $(cat pid2) 2>/dev/null || true
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p out
+          cp run-*.txt out/ 2>/dev/null || true
+          cp -R ~/Library/Logs/$APP out/logs 2>/dev/null || true
+          hdiutil detach /Volumes/5pd || true
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: mac-test-${{ matrix.os }}
+          path: out
