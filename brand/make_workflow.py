@@ -190,6 +190,21 @@ header = [
     "  contents: write",
     "",
 ]
+# Release builds upstream skip the vcpkg binary cache; reuse it here so each brand build
+# does not recompile ffmpeg and friends from scratch.
+def enable_vcpkg_cache(block):
+    out = []
+    for l in block:
+        if l.strip() == "if: ${{ !inputs.upload-artifact }}" and out and "id: vcpkg-cache" in out[-1]:
+            continue
+        if l.strip() == "if: ${{ !inputs.upload-artifact && github.ref == 'refs/heads/master' }}":
+            l = l.replace("!inputs.upload-artifact && ", "")
+        out.append(l)
+    return out
+
+
+win, mac = enable_vcpkg_cache(win), enable_vcpkg_cache(mac)
+
 out = header + env_block + ["jobs:"] + bridge + [""] + topmost + [""] + win + [""] + mac + [""]
 DST.write_text("\n".join(out), encoding="utf-8")
 print(f"[make_workflow] wrote {DST.relative_to(ROOT)} ({len(out)} lines)")
