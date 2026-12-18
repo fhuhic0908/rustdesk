@@ -116,8 +116,10 @@ for s in steps:
     if n == "Build rustdesk":
         new_steps.append(BRAND_STEP)
     if n == "Build self-extracted executable":
-        s = [l.replace("rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe",
-                       "5pd-remote-${{ env.VERSION }}-windows-x64.exe") for l in s]
+        s = [l.replace("mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe",
+                       "cp ./target/release/rustdesk-portable-packer.exe ./SignOutput/5pd-remote-${{ env.VERSION }}-windows-x64-portable.exe\n"
+                       "          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/5pd-remote-${{ env.VERSION }}-windows-x64-install.exe")
+             for l in s]
     if n == "Publish Release":
         s = [l for l in s if "rustdesk-*.msi" not in l]
         s = [l.replace("./SignOutput/rustdesk-*.exe", "./SignOutput/5pd-remote-*.exe") for l in s]

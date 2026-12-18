@@ -1,0 +1,23 @@
+# Re-publishes the existing Windows build under install/portable names without rebuilding.
+name: Split 5pd Windows release (install / portable)
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: 5pd-remote
+    steps:
+      - run: |
+          set -e
+          SRC=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -E '^5pd-remote-.*-windows-x64\.exe$' | head -1)
+          [ -n "$SRC" ] || { echo "no source asset"; exit 1; }
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$SRC"
+          BASE="${SRC%.exe}"
+          cp "$SRC" "$BASE-install.exe"
+          cp "$SRC" "$BASE-portable.exe"
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$BASE-install.exe" "$BASE-portable.exe"
+          gh release delete-asset "$TAG" "$SRC" -R "$GITHUB_REPOSITORY" -y
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size)"'

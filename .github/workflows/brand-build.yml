@@ -435,7 +435,8 @@ jobs:
           python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
           popd
           mkdir -p ./SignOutput
-          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/5pd-remote-${{ env.VERSION }}-windows-x64.exe
+          cp ./target/release/rustdesk-portable-packer.exe ./SignOutput/5pd-remote-${{ env.VERSION }}-windows-x64-portable.exe
+          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/5pd-remote-${{ env.VERSION }}-windows-x64-install.exe
 
       - name: Sign rustdesk self-extracted file
         if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'
