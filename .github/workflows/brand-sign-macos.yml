@@ -78,8 +78,9 @@ jobs:
           bash .github/scripts/sign-macos-app.sh "out/$APP.app" "$IDENTITY" flutter/macos/Runner/Release.entitlements
           DMG="5pd-remote-$VERSION-macos-x86_64.dmg"
           create-dmg --icon "$APP.app" 200 190 --hide-extension "$APP.app" --window-size 800 400 --app-drop-link 600 185 "$DMG" "out/$APP.app"
-          codesign --force --timestamp -s "$IDENTITY" "$DMG"
-          codesign --verify --verbose=2 "$DMG"
+          # "./" matters: codesign reads a name that starts with a digit as a process ID
+          codesign --force --timestamp -s "$IDENTITY" "./$DMG"
+          codesign --verify --verbose=2 "./$DMG"
           codesign -dvv "out/$APP.app" 2>&1 | grep -E "^Identifier|TeamIdentifier|Timestamp|flags"
           shasum -a 256 "$DMG"
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
@@ -104,7 +105,7 @@ jobs:
           DMG=$(ls 5pd-remote-*-macos-x86_64.dmg)
           xcrun stapler staple "$DMG"
           xcrun stapler validate "$DMG"
-          spctl --assess --type open --context context:primary-signature -vv "$DMG"
+          spctl --assess --type open --context context:primary-signature -vv "./$DMG"
           gh release upload "$TAG" "$DMG" -R "$GITHUB_REPOSITORY" --clobber
 
       - name: Remove notary key
