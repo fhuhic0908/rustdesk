@@ -1,13 +1,14 @@
 # Signs an already built macOS app and handles Apple notarization without rebuilding.
 #   sign   - take the unsigned DMG of a build run, sign it, submit it to Apple, publish it
 #   finish - once Apple has accepted the submission, staple the ticket and re-publish
+#   publish - copy the notarized DMG from the test tag to the public 5pd-remote release
 name: Sign 5pd Remote macOS DMG
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [sign, finish]
+        options: [sign, finish, publish]
         default: sign
       build-run-id:
         description: "sign: build run that holds the unsigned DMG"
@@ -41,6 +42,7 @@ jobs:
           persist-credentials: false
 
       - name: Prepare notary key
+        if: inputs.mode != 'publish'
         env:
           NOTARIZE_JSON: ${{ secrets.MACOS_NOTARIZE_JSON }}
         run: |
@@ -94,6 +96,7 @@ jobs:
           xcrun notarytool submit "$DMG" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
 
       - name: Submission history
+        if: inputs.mode != 'publish'
         run: xcrun notarytool history --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
 
       - name: Staple and re-publish
@@ -112,6 +115,17 @@ jobs:
           xcrun stapler validate "$DMG"
           spctl --assess --type open --context context:primary-signature -vv "./$DMG"
           gh release upload "$TAG" "$DMG" -R "$GITHUB_REPOSITORY" --clobber
+
+      - name: Copy to the public release
+        if: inputs.mode == 'publish'
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*-macos-x86_64.dmg'
+          DMG=$(ls 5pd-remote-*-macos-x86_64.dmg)
+          xcrun stapler validate "$DMG"
+          spctl --assess --type open --context context:primary-signature -vv "./$DMG"
+          shasum -a 256 "$DMG"
+          gh release upload 5pd-remote "$DMG" -R "$GITHUB_REPOSITORY" --clobber
 
       - name: Remove notary key
         if: always()
