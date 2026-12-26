@@ -1,0 +1,112 @@
+# Signs an already built macOS app and handles Apple notarization without rebuilding.
+#   sign   - take the unsigned DMG of a build run, sign it, submit it to Apple, publish it
+#   finish - once Apple has accepted the submission, staple the ticket and re-publish
+name: Sign 5pd Remote macOS DMG
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [sign, finish]
+        default: sign
+      build-run-id:
+        description: "sign: build run that holds the unsigned DMG"
+        type: string
+        default: ""
+      submission-id:
+        description: "finish: Apple submission ID printed by the sign run"
+        type: string
+        default: ""
+      tag:
+        type: string
+        default: "5pd-remote-signed-test"
+permissions:
+  contents: write
+  actions: read
+concurrency: brand-sign-macos
+jobs:
+  sign:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      APP: FivePDRemote
+      GH_TOKEN: ${{ github.token }}
+      MODE: ${{ inputs.mode }}
+      RUN_ID: ${{ inputs.build-run-id }}
+      SUBMISSION_ID: ${{ inputs.submission-id }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare notary key
+        env:
+          NOTARIZE_JSON: ${{ secrets.MACOS_NOTARIZE_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64, json, os, textwrap
+          j = json.loads(base64.b64decode(os.environ["NOTARIZE_JSON"]))
+          t = os.environ["RUNNER_TEMP"]
+          with open(t + "/notary.p8", "w") as f:
+              f.write("-----BEGIN PRIVATE KEY-----\n" + "\n".join(textwrap.wrap(j["private_key"], 64)) + "\n-----END PRIVATE KEY-----\n")
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"NOTARY_KEY_ID={j['key_id']}\nNOTARY_ISSUER={j['issuer_id']}\n")
+          PY
+
+      - name: Import the codesign cert
+        if: inputs.mode == 'sign'
+        uses: apple-actions/import-codesign-certs@253ddeeac23f2bdad1646faac5c8c2832e800071 # v1
+        with:
+          p12-file-base64: ${{ secrets.MACOS_P12_BASE64 }}
+          p12-password: ${{ secrets.MACOS_P12_PASSWORD }}
+
+      - name: Sign, publish and submit
+        if: inputs.mode == 'sign'
+        env:
+          IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          brew install create-dmg
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n rustdesk-unsigned-macos-x86_64 -D in
+          SRC=$(ls in/*.dmg); VERSION=$(basename "$SRC" | cut -d- -f2)
+          hdiutil attach -nobrowse -readonly -mountpoint /Volumes/src "$SRC"
+          ditto "/Volumes/src/$APP.app" "out/$APP.app"
+          hdiutil detach /Volumes/src
+          bash .github/scripts/sign-macos-app.sh "out/$APP.app" "$IDENTITY" flutter/macos/Runner/Release.entitlements
+          DMG="5pd-remote-$VERSION-macos-x86_64.dmg"
+          create-dmg --icon "$APP.app" 200 190 --hide-extension "$APP.app" --window-size 800 400 --app-drop-link 600 185 "$DMG" "out/$APP.app"
+          codesign --force --timestamp -s "$IDENTITY" "$DMG"
+          codesign --verify --verbose=2 "$DMG"
+          codesign -dvv "out/$APP.app" 2>&1 | grep -E "^Identifier|TeamIdentifier|Timestamp|flags"
+          shasum -a 256 "$DMG"
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "$TAG" --notes "Test build. Not for general use."
+          gh release upload "$TAG" "$DMG" -R "$GITHUB_REPOSITORY" --clobber
+          xcrun notarytool submit "$DMG" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+
+      - name: Submission history
+        run: xcrun notarytool history --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+
+      - name: Staple and re-publish
+        if: inputs.mode == 'finish'
+        run: |
+          set -euo pipefail
+          AUTH=(--key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+          STATUS=$(xcrun notarytool info "$SUBMISSION_ID" "${AUTH[@]}" --output-format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+          echo "::notice::notarization status: $STATUS"
+          if [ "$STATUS" = "In Progress" ]; then exit 0; fi
+          xcrun notarytool log "$SUBMISSION_ID" "${AUTH[@]}" || true
+          [ "$STATUS" = "Accepted" ] || { echo "::error::Apple returned $STATUS"; exit 1; }
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*-macos-x86_64.dmg'
+          DMG=$(ls 5pd-remote-*-macos-x86_64.dmg)
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl --assess --type open --context context:primary-signature -vv "$DMG"
+          gh release upload "$TAG" "$DMG" -R "$GITHUB_REPOSITORY" --clobber
+
+      - name: Remove notary key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/notary.p8"
