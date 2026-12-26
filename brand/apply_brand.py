@@ -91,6 +91,18 @@ patch(
     "PRODUCT_BUNDLE_IDENTIFIER = com.carriez.flutterHbb",
     f"PRODUCT_BUNDLE_IDENTIFIER = {bundle_id}",
 )
+# The Runner target overrides the xcconfig value, so this is the one that ends up in the app.
+patch(
+    "flutter/macos/Runner.xcodeproj/project.pbxproj",
+    "PRODUCT_BUNDLE_IDENTIFIER = com.carriez.rustdesk;",
+    f"PRODUCT_BUNDLE_IDENTIFIER = {bundle_id};",
+    count=3,
+)
+patch(
+    "flutter/macos/Runner/Info.plist",
+    "<string>com.carriez.rustdesk</string>",
+    f"<string>{bundle_id}</string>",
+)
 patch("build.py", "Build/Products/Release/RustDesk.app", f"Build/Products/Release/{app}.app", count=2)
 patch("build.py", "--icon RustDesk.app 200 190 --hide-extension RustDesk.app",
       f"--icon {app}.app 200 190 --hide-extension {app}.app")
