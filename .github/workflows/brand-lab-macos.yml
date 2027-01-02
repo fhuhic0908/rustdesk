@@ -30,7 +30,14 @@ jobs:
           shot() { screencapture -x "shots/$1.png" || true; }
           port() { nc -z -G 2 127.0.0.1 5900 && echo "5900 open: $1" || echo "5900 closed: $1"; }
           key() { osascript -e "tell application \"System Events\" to $1" || true; }
-          open "x-apple.systempreferences:com.apple.Sharing-Settings.extension"; sleep 100
+          open "x-apple.systempreferences:com.apple.Sharing-Settings.extension"
+          python3 -m venv v && ./v/bin/pip -q install vncdotool pillow 2>&1 | grep -v notice | tail -1
+          for i in $(seq 1 40); do
+            screencapture -x p.png
+            ./v/bin/python -c 'from PIL import Image; import sys; i=Image.open("p.png").convert("RGB"); sys.exit(0 if min(i.getpixel((1000,790)))>200 else 1)' && { echo "settings window up after ~$((i*10))s"; break; }
+            sleep 9
+          done
+          sleep 5
           cliclick m:1244,405 w:300 c:1244,412; sleep 12; shot 2-after-toggle; port "after toggle"
           if ! nc -z -G 2 127.0.0.1 5900; then
             key 'keystroke tab using shift down'; key 'keystroke "a" using command down'; key 'keystroke "lab"'; key 'keystroke tab'
@@ -41,25 +48,13 @@ jobs:
           sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart -configure -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VPW" 2>&1 | tail -3 || true
       - name: Connect as a VNC viewer and try to control
         run: |
-          python3 -m venv v && ./v/bin/pip -q install asyncvnc pillow numpy 2>&1 | tail -1
           echo "start" > note.txt; open -a TextEdit note.txt; sleep 10
-          cat > t.py <<'PY'
-          import asyncio, asyncvnc, os, subprocess
-          from PIL import Image
-          async def main():
-              async with asyncvnc.connect("127.0.0.1", 5900, password=os.environ["VPW"]) as c:
-                  print("connected:", c.video.name, c.video.width, c.video.height)
-                  px = await asyncio.wait_for(c.screenshot(), 30)
-                  Image.fromarray(px).convert("RGB").save("shots/5-vnc-view.png")
-                  print("distinct pixels", len(set(map(tuple, px.reshape(-1, px.shape[-1])[::997]))))
-                  c.mouse.move(333, 444); await c.drain(); await asyncio.sleep(2)
-                  print("cursor after remote move:", subprocess.getoutput("cliclick p:."), "(333,444 = mouse works)")
-                  c.mouse.move(300, 300); c.mouse.click(); await c.drain(); await asyncio.sleep(1)
-                  c.keyboard.write("vnc typed this "); await c.drain(); await asyncio.sleep(1)
-                  c.keyboard.press("Cmd", "s"); await c.drain(); await asyncio.sleep(3)
-          asyncio.run(asyncio.wait_for(main(), 90))
-          PY
-          ./v/bin/python t.py 2>&1 | tail -6
+          VNC="./v/bin/vncdo -t 60 -s 127.0.0.1::5900 -p $VPW"
+          $VNC capture shots/5-vnc-view.png 2>&1 | tail -4; ls -la shots/5-vnc-view.png
+          $VNC move 333 444 pause 2 2>&1 | tail -4
+          echo "cursor after remote move: $(cliclick p:.) (333,444 = mouse works)"
+          $VNC move 300 300 click 1 pause 1 type "vnctypedthis" pause 1 key super-s pause 3 2>&1 | tail -4
+          sleep 2
           echo "note.txt: $(cat note.txt)"
           screencapture -x shots/6-after-vnc.png || true
           sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access where client like '%screensharing%' or client like '%ARD%'" || true
