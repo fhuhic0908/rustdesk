@@ -20,29 +20,88 @@ jobs:
           sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access order by 1" || true
           sudo launchctl print system/com.apple.screensharing 2>&1 | grep -E "state|disabled" || true
           nc -z -G 2 127.0.0.1 5900 && echo "5900 open" || echo "5900 closed"
-      - name: Sharing settings as a user sees them
+      - name: Turn on Screen Sharing through System Settings, like a customer
         run: |
-          screencapture -x shots/0-desktop.png || true
-          open "x-apple.systempreferences:com.apple.Sharing-Settings.extension"; sleep 12
-          screencapture -x shots/1-sharing.png || true
-          osascript -e 'with timeout of 60 seconds
+          brew install cliclick >/dev/null 2>&1 || true
+          PW=$(openssl rand -hex 6); echo "::add-mask::$PW"; VPW=$(openssl rand -hex 4); echo "::add-mask::$VPW"
+          echo "PW=$PW" >> "$GITHUB_ENV"; echo "VPW=$VPW" >> "$GITHUB_ENV"
+          sudo dscl . -passwd /Users/runner "$PW"
+          cat > ui.applescript <<'AS'
+          on run argv
+            set mode to item 1 of argv
             tell application "System Events" to tell process "System Settings"
+              set frontmost to true
               set out to ""
-              repeat with e in (entire contents of window 1)
-                try
-                  if role of e is in {"AXCheckBox","AXButton","AXStaticText","AXSwitch"} then set out to out & (role of e) & " | " & (name of e as text) & " | " & (description of e as text) & " | " & (value of e as text) & linefeed
-                end try
+              repeat with w in windows
+                repeat with e in (entire contents of w)
+                  try
+                    set r to role of e
+                    if r is in {"AXCheckBox", "AXButton", "AXTextField", "AXStaticText", "AXSwitch", "AXSecureTextField"} then
+                      set {x, y} to position of e
+                      set {ww, hh} to size of e
+                      set v to ""
+                      try
+                        set v to value of e as text
+                      end try
+                      set n to ""
+                      try
+                        set n to name of e as text
+                      end try
+                      set d to ""
+                      try
+                        set d to (value of attribute "AXIdentifier" of e) as text
+                      end try
+                      set out to out & r & "|" & n & "|" & d & "|" & v & "|" & ((x + ww div 2) as integer) & "," & ((y + hh div 2) as integer) & linefeed
+                    end if
+                  end try
+                end repeat
               end repeat
               return out
             end tell
-          end timeout' > shots/1-sharing.txt 2>&1 || true
-          head -80 shots/1-sharing.txt
-      - name: Privacy panes as a user sees them
+          end run
+          AS
+          shot() { screencapture -x "shots/$1.png" || true; osascript ui.applescript dump > "shots/$1.txt" 2>&1 || true; }
+          open "x-apple.systempreferences:com.apple.Sharing-Settings.extension"; sleep 20
+          shot 1-sharing; cat shots/1-sharing.txt | head -60
+          POS=$(python3 - <<'PY'
+          import re
+          L=[l.rstrip("\n").split("|") for l in open("shots/1-sharing.txt") if l.count("|")>=4]
+          lab=[l for l in L if "Screen Sharing" in l[1]+l[3]]
+          sw=[l for l in L if l[0] in("AXCheckBox","AXSwitch")]
+          if lab and sw:
+              y=int(lab[0][4].split(",")[1]); b=min(sw,key=lambda l:abs(int(l[4].split(",")[1])-y)); print(b[4])
+          PY
+          )
+          echo "switch at: $POS"
+          [ -n "$POS" ] && cliclick c:$POS; sleep 6; shot 2-after-toggle
+          nc -z -G 2 127.0.0.1 5900 && echo "5900 open after toggle" || echo "5900 closed after toggle"
+          # an admin prompt may be in front: answer it the way the owner would
+          osascript -e 'tell application "System Events" to get name of every process whose visible is true' || true
+          osascript -e "tell application \"System Events\" to keystroke \"$PW\"" -e 'tell application "System Events" to key code 36' || true
+          sleep 8; shot 3-after-password
+          nc -z -G 2 127.0.0.1 5900 && echo "5900 open" || echo "5900 closed"
+      - name: Connect as a VNC viewer and try to control
         run: |
-          for p in Privacy_Accessibility Privacy_ScreenCapture; do
-            open "x-apple.systempreferences:com.apple.preference.security?$p"; sleep 8
-            screencapture -x "shots/2-$p.png" || true
-          done
+          python3 -m venv v && ./v/bin/pip -q install asyncvnc pillow numpy 2>&1 | tail -1
+          open -a TextEdit; sleep 4; osascript -e 'tell application "TextEdit" to make new document' -e 'tell application "TextEdit" to activate' || true
+          cat > t.py <<'PY'
+          import asyncio, asyncvnc, os
+          from PIL import Image
+          async def main():
+              async with asyncvnc.connect("127.0.0.1", 5900, username="runner", password=os.environ["PW"]) as c:
+                  print("connected:", c.video.name, c.video.width, c.video.height)
+                  px = await asyncio.wait_for(c.screenshot(), 30)
+                  Image.fromarray(px).convert("RGB").save("shots/5-vnc-view.png")
+                  print("distinct pixels", len(set(map(tuple, px.reshape(-1, px.shape[-1])[::997]))))
+                  c.mouse.move(333, 444); await c.drain(); await asyncio.sleep(2)
+                  c.keyboard.write("vnc typed this"); await c.drain(); await asyncio.sleep(3)
+          asyncio.run(asyncio.wait_for(main(), 90))
+          PY
+          ./v/bin/python t.py || echo "VNC FAILED"
+          echo "cursor now: $(cliclick p:.)   (333,444 means the mouse works)"
+          echo "document: $(osascript -e 'tell application "TextEdit" to get text of document 1')"
+          screencapture -x shots/6-after-vnc.png || true
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access where client like '%screensharing%' or client like '%ARD%'" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
