@@ -87,23 +87,26 @@ jobs:
                   elif t == 2: pass
                   elif t == 3: rd(3); rd(struct.unpack(">I", rd(4))[0])
                   else: raise SystemExit(f"message {t}")
-              im.save(name); print(name, "colours:", len(im.resize((200, 120)).getcolors(99999)))
+              im.save(name); n = len(im.resize((200, 120)).getcolors(99999)); print(name, "colours:", n); return n
           def ptr(x, y, b=0): s.sendall(struct.pack(">BBHH", 5, b, x, y)); time.sleep(.2)
           def key(c, mod=None):
               for m in ([mod] if mod else []): s.sendall(struct.pack(">BBxxI", 4, 1, m))
               s.sendall(struct.pack(">BBxxI", 4, 1, c)); time.sleep(.05); s.sendall(struct.pack(">BBxxI", 4, 0, c))
               for m in ([mod] if mod else []): s.sendall(struct.pack(">BBxxI", 4, 0, m))
               time.sleep(.05)
-          shot("shots/5-vnc-view.png")
-          ptr(333, 444); time.sleep(2); print("cursor after remote move:", subprocess.getoutput("cliclick p:."), "(333,444 = mouse works)")
+          for t in range(15):
+              if shot("shots/5-vnc-view.png") > 40: print("real screen visible after", t * 3, "s"); break
+              time.sleep(3)
+          ptr(333, 444); time.sleep(4); print("cursor after remote move:", subprocess.getoutput("cliclick p:."), "(333,444 = mouse works)")
           ptr(300, 300); ptr(300, 300, 1); ptr(300, 300); time.sleep(1)
           for c in "vnctypedthis": key(ord(c))
           time.sleep(1)
           for m in (0xffeb, 0xffe7, 0xffe9): key(ord("s"), m); time.sleep(1)
+          time.sleep(3)
           shot("shots/7-vnc-view-after-typing.png")
           PY
-          for a in 1 2 3 4; do
-            echo "--- connection $a"; ./v/bin/python t.py 2>&1 | grep -v "^  \|^Traceback" | tail -14
+          for a in 1 2 3; do
+            echo "--- connection $a"; ./v/bin/python t.py 2>&1 | grep -v "^  \|^Traceback" | tail -24
             echo "note.txt: $(cat note.txt)"; grep -q vnctyped note.txt && break; sleep 20
           done
           log show --last 4m --style compact --predicate 'process CONTAINS[c] "screensharing"' 2>/dev/null | grep -iE "error|denied|tcc|not allowed|exit|disconnect|crash" | cut -c1-200 | tail -12 || true
