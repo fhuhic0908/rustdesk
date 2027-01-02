@@ -31,7 +31,7 @@ jobs:
           port() { nc -z -G 2 127.0.0.1 5900 && echo "5900 open: $1" || echo "5900 closed: $1"; }
           key() { osascript -e "tell application \"System Events\" to $1" || true; }
           open "x-apple.systempreferences:com.apple.Sharing-Settings.extension"
-          python3 -m venv v && ./v/bin/pip -q install vncdotool pillow 2>&1 | grep -v notice | tail -1
+          python3 -m venv v && ./v/bin/pip -q install pycryptodome pillow 2>&1 | grep -v notice | tail -1
           for i in $(seq 1 40); do
             screencapture -x p.png
             ./v/bin/python -c 'from PIL import Image; import sys; i=Image.open("p.png").convert("RGB"); sys.exit(0 if min(i.getpixel((1000,790)))>200 else 1)' && { echo "settings window up after ~$((i*10))s"; break; }
@@ -49,12 +49,56 @@ jobs:
       - name: Connect as a VNC viewer and try to control
         run: |
           echo "start" > note.txt; open -a TextEdit note.txt; sleep 10
-          VNC="./v/bin/vncdo -t 60 -s 127.0.0.1::5900 -p $VPW"
-          $VNC capture shots/5-vnc-view.png 2>&1 | tail -4; ls -la shots/5-vnc-view.png
-          $VNC move 333 444 pause 2 2>&1 | tail -4
-          echo "cursor after remote move: $(cliclick p:.) (333,444 = mouse works)"
-          $VNC move 300 300 click 1 pause 1 type "vnctypedthis" pause 1 key super-s pause 3 2>&1 | tail -4
-          sleep 2
+          cat > t.py <<'PY'
+          import os, socket, struct, subprocess, sys, time
+          from Crypto.Cipher import DES
+          from PIL import Image
+          s = socket.create_connection(("127.0.0.1", 5900), 10); s.settimeout(40)
+          def rd(n):
+              b = b""
+              while len(b) < n:
+                  c = s.recv(n - len(b))
+                  if not c: raise SystemExit("server closed the connection")
+                  b += c
+              return b
+          print("server", rd(12)); s.sendall(b"RFB 003.008\n")
+          types = list(rd(rd(1)[0])); print("login types", types)
+          if 2 not in types: raise SystemExit("no VNC password login offered")
+          s.sendall(b"\x02"); ch = rd(16)
+          k = bytes(int(f"{b:08b}"[::-1], 2) for b in os.environ["VPW"].encode()[:8].ljust(8, b"\0"))
+          s.sendall(DES.new(k, DES.MODE_ECB).encrypt(ch)); print("login result (0 = ok):", struct.unpack(">I", rd(4))[0])
+          s.sendall(b"\x01"); w, h = struct.unpack(">HH", rd(4)); rd(16); rd(struct.unpack(">I", rd(4))[0]); print("screen", w, h)
+          s.sendall(struct.pack(">BxxxBBBBHHHBBBxxx", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0))
+          s.sendall(struct.pack(">BxHi", 2, 1, 0))
+          def shot(name):
+              s.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h)); im = Image.new("RGB", (w, h)); got = 0
+              while got < w * h:
+                  t = rd(1)[0]
+                  if t == 0:
+                      rd(1)
+                      for _ in range(struct.unpack(">H", rd(2))[0]):
+                          x, y, a, b, e = struct.unpack(">HHHHi", rd(12))
+                          if e != 0: raise SystemExit(f"encoding {e}")
+                          im.paste(Image.frombytes("RGB", (a, b), rd(a * b * 4), "raw", "BGRX"), (x, y)); got += a * b
+                  elif t == 2: pass
+                  elif t == 3: rd(3); rd(struct.unpack(">I", rd(4))[0])
+                  else: raise SystemExit(f"message {t}")
+              im.save(name); print(name, "colours:", len(im.resize((200, 120)).getcolors(99999)))
+          def ptr(x, y, b=0): s.sendall(struct.pack(">BBHH", 5, b, x, y)); time.sleep(.2)
+          def key(c, mod=None):
+              for m in ([mod] if mod else []): s.sendall(struct.pack(">BBxxI", 4, 1, m))
+              s.sendall(struct.pack(">BBxxI", 4, 1, c)); time.sleep(.05); s.sendall(struct.pack(">BBxxI", 4, 0, c))
+              for m in ([mod] if mod else []): s.sendall(struct.pack(">BBxxI", 4, 0, m))
+              time.sleep(.05)
+          shot("shots/5-vnc-view.png")
+          ptr(333, 444); time.sleep(2); print("cursor after remote move:", subprocess.getoutput("cliclick p:."), "(333,444 = mouse works)")
+          ptr(300, 300); ptr(300, 300, 1); ptr(300, 300); time.sleep(1)
+          for c in "vnctypedthis": key(ord(c))
+          time.sleep(1)
+          for m in (0xffeb, 0xffe7, 0xffe9): key(ord("s"), m); time.sleep(1)
+          shot("shots/7-vnc-view-after-typing.png")
+          PY
+          ./v/bin/python t.py 2>&1 | tail -25
           echo "note.txt: $(cat note.txt)"
           screencapture -x shots/6-after-vnc.png || true
           sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access where client like '%screensharing%' or client like '%ARD%'" || true
