@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel, xcode-27]
+        os: [macos-15-intel, macos-26-intel]
     steps:
       - name: Environment
         run: |
@@ -27,70 +27,24 @@ jobs:
           echo "PW=$PW" >> "$GITHUB_ENV"; echo "VPW=$VPW" >> "$GITHUB_ENV"
           sudo sysadminctl -addUser lab -fullName lab -password "$PW" -admin 2>&1 | tail -1
           dscl . -authonly lab "$PW" && echo "lab admin ready"
-          cat > ui.applescript <<'AS'
-          on run argv
-            set mode to item 1 of argv
-            tell application "System Events" to tell process "System Settings"
-              set frontmost to true
-              set out to ""
-              repeat with w in windows
-                repeat with e in (entire contents of w)
-                  try
-                    set r to role of e
-                    if r is in {"AXCheckBox", "AXButton", "AXTextField", "AXStaticText", "AXSwitch", "AXSecureTextField"} then
-                      set {x, y} to position of e
-                      set {ww, hh} to size of e
-                      set v to ""
-                      try
-                        set v to value of e as text
-                      end try
-                      set n to ""
-                      try
-                        set n to name of e as text
-                      end try
-                      set d to ""
-                      try
-                        set d to (value of attribute "AXIdentifier" of e) as text
-                      end try
-                      set out to out & r & "|" & n & "|" & d & "|" & v & "|" & ((x + ww div 2) as integer) & "," & ((y + hh div 2) as integer) & linefeed
-                    end if
-                  end try
-                end repeat
-              end repeat
-              return out
-            end tell
-          end run
-          AS
-          shot() { screencapture -x "shots/$1.png" || true; osascript ui.applescript dump > "shots/$1.txt" 2>&1 || true; }
-          open "x-apple.systempreferences:com.apple.Sharing-Settings.extension"; sleep 20
-          shot 1-sharing; cat shots/1-sharing.txt | head -60
-          POS=$(python3 - <<'PY'
-          import re
-          L=[l.rstrip("\n").split("|") for l in open("shots/1-sharing.txt") if l.count("|")>=4]
-          lab=[l for l in L if "Screen Sharing" in l[1]+l[3]]
-          sw=[l for l in L if l[0] in("AXCheckBox","AXSwitch")]
-          if lab and sw:
-              y=int(lab[0][4].split(",")[1]); b=min(sw,key=lambda l:abs(int(l[4].split(",")[1])-y)); print(b[4])
-          PY
-          )
-          echo "switch at: $POS"
-          [ -n "$POS" ] && cliclick c:$POS; sleep 6; shot 2-after-toggle
-          nc -z -G 2 127.0.0.1 5900 && echo "5900 open after toggle" || echo "5900 closed after toggle"
-          # an admin prompt may be in front: answer it the way the owner would
-          osascript -e 'tell application "System Events" to get name of every process whose visible is true' || true
+          shot() { screencapture -x "shots/$1.png" || true; }
+          port() { nc -z -G 2 127.0.0.1 5900 && echo "5900 open: $1" || echo "5900 closed: $1"; }
+          key() { osascript -e "tell application \"System Events\" to $1" || true; }
+          open "x-apple.systempreferences:com.apple.Sharing-Settings.extension"; sleep 100
+          cliclick m:1244,405 w:300 c:1244,412; sleep 12; shot 2-after-toggle; port "after toggle"
           if ! nc -z -G 2 127.0.0.1 5900; then
-            osascript -e 'tell application "System Events" to keystroke "a" using command down' -e 'tell application "System Events" to keystroke "lab"' -e 'tell application "System Events" to keystroke tab' -e "tell application \"System Events\" to keystroke \"$PW\"" -e 'tell application "System Events" to key code 36' || true
+            key 'keystroke tab using shift down'; key 'keystroke "a" using command down'; key 'keystroke "lab"'; key 'keystroke tab'
+            sleep 1; shot 3-filled; key "keystroke \"$PW\""; key 'key code 36'; sleep 12
+            shot 4-after-password; port "after password"
           fi
-          sleep 8; shot 3-after-password
-          nc -z -G 2 127.0.0.1 5900 && echo "5900 open" || echo "5900 closed"
           # the "VNC viewers may control screen with password" option
           sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart -configure -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VPW" 2>&1 | tail -3 || true
       - name: Connect as a VNC viewer and try to control
         run: |
           python3 -m venv v && ./v/bin/pip -q install asyncvnc pillow numpy 2>&1 | tail -1
-          open -a TextEdit; sleep 4; osascript -e 'tell application "TextEdit" to make new document' -e 'tell application "TextEdit" to activate' || true
+          echo "start" > note.txt; open -a TextEdit note.txt; sleep 10
           cat > t.py <<'PY'
-          import asyncio, asyncvnc, os
+          import asyncio, asyncvnc, os, subprocess
           from PIL import Image
           async def main():
               async with asyncvnc.connect("127.0.0.1", 5900, password=os.environ["VPW"]) as c:
@@ -99,12 +53,14 @@ jobs:
                   Image.fromarray(px).convert("RGB").save("shots/5-vnc-view.png")
                   print("distinct pixels", len(set(map(tuple, px.reshape(-1, px.shape[-1])[::997]))))
                   c.mouse.move(333, 444); await c.drain(); await asyncio.sleep(2)
-                  c.keyboard.write("vnc typed this"); await c.drain(); await asyncio.sleep(3)
+                  print("cursor after remote move:", subprocess.getoutput("cliclick p:."), "(333,444 = mouse works)")
+                  c.mouse.move(300, 300); c.mouse.click(); await c.drain(); await asyncio.sleep(1)
+                  c.keyboard.write("vnc typed this "); await c.drain(); await asyncio.sleep(1)
+                  c.keyboard.press("Cmd", "s"); await c.drain(); await asyncio.sleep(3)
           asyncio.run(asyncio.wait_for(main(), 90))
           PY
-          ./v/bin/python t.py || echo "VNC FAILED"
-          echo "cursor now: $(cliclick p:.)   (333,444 means the mouse works)"
-          echo "document: $(osascript -e 'tell application "TextEdit" to get text of document 1')"
+          ./v/bin/python t.py 2>&1 | tail -6
+          echo "note.txt: $(cat note.txt)"
           screencapture -x shots/6-after-vnc.png || true
           sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access where client like '%screensharing%' or client like '%ARD%'" || true
       - uses: actions/upload-artifact@v4
