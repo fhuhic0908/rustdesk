@@ -1,0 +1,50 @@
+# Throwaway lab: does macOS built-in Screen Sharing give full control without app privacy grants?
+name: Lab macOS Screen Sharing
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  lab:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel, xcode-27]
+    steps:
+      - name: Environment
+        run: |
+          mkdir -p shots
+          sw_vers; uname -m; csrutil status; whoami; stat -f %Su /dev/console
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access order by 1" || true
+          sudo launchctl print system/com.apple.screensharing 2>&1 | grep -E "state|disabled" || true
+          nc -z -G 2 127.0.0.1 5900 && echo "5900 open" || echo "5900 closed"
+      - name: Sharing settings as a user sees them
+        run: |
+          screencapture -x shots/0-desktop.png || true
+          open "x-apple.systempreferences:com.apple.Sharing-Settings.extension"; sleep 12
+          screencapture -x shots/1-sharing.png || true
+          osascript -e 'with timeout of 60 seconds
+            tell application "System Events" to tell process "System Settings"
+              set out to ""
+              repeat with e in (entire contents of window 1)
+                try
+                  if role of e is in {"AXCheckBox","AXButton","AXStaticText","AXSwitch"} then set out to out & (role of e) & " | " & (name of e as text) & " | " & (description of e as text) & " | " & (value of e as text) & linefeed
+                end try
+              end repeat
+              return out
+            end tell
+          end timeout' > shots/1-sharing.txt 2>&1 || true
+          head -80 shots/1-sharing.txt
+      - name: Privacy panes as a user sees them
+        run: |
+          for p in Privacy_Accessibility Privacy_ScreenCapture; do
+            open "x-apple.systempreferences:com.apple.preference.security?$p"; sleep 8
+            screencapture -x "shots/2-$p.png" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-${{ matrix.os }}
+          path: shots
