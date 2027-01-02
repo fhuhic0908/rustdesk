@@ -25,7 +25,8 @@ jobs:
           brew install cliclick >/dev/null 2>&1 || true
           PW=$(openssl rand -hex 6); echo "::add-mask::$PW"; VPW=$(openssl rand -hex 4); echo "::add-mask::$VPW"
           echo "PW=$PW" >> "$GITHUB_ENV"; echo "VPW=$VPW" >> "$GITHUB_ENV"
-          sudo dscl . -passwd /Users/runner "$PW"
+          sudo sysadminctl -addUser lab -fullName lab -password "$PW" -admin 2>&1 | tail -1
+          dscl . -authonly lab "$PW" && echo "lab admin ready"
           cat > ui.applescript <<'AS'
           on run argv
             set mode to item 1 of argv
@@ -77,9 +78,13 @@ jobs:
           nc -z -G 2 127.0.0.1 5900 && echo "5900 open after toggle" || echo "5900 closed after toggle"
           # an admin prompt may be in front: answer it the way the owner would
           osascript -e 'tell application "System Events" to get name of every process whose visible is true' || true
-          osascript -e "tell application \"System Events\" to keystroke \"$PW\"" -e 'tell application "System Events" to key code 36' || true
+          if ! nc -z -G 2 127.0.0.1 5900; then
+            osascript -e 'tell application "System Events" to keystroke "a" using command down' -e 'tell application "System Events" to keystroke "lab"' -e 'tell application "System Events" to keystroke tab' -e "tell application \"System Events\" to keystroke \"$PW\"" -e 'tell application "System Events" to key code 36' || true
+          fi
           sleep 8; shot 3-after-password
           nc -z -G 2 127.0.0.1 5900 && echo "5900 open" || echo "5900 closed"
+          # the "VNC viewers may control screen with password" option
+          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart -configure -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VPW" 2>&1 | tail -3 || true
       - name: Connect as a VNC viewer and try to control
         run: |
           python3 -m venv v && ./v/bin/pip -q install asyncvnc pillow numpy 2>&1 | tail -1
@@ -88,7 +93,7 @@ jobs:
           import asyncio, asyncvnc, os
           from PIL import Image
           async def main():
-              async with asyncvnc.connect("127.0.0.1", 5900, username="runner", password=os.environ["PW"]) as c:
+              async with asyncvnc.connect("127.0.0.1", 5900, password=os.environ["VPW"]) as c:
                   print("connected:", c.video.name, c.video.width, c.video.height)
                   px = await asyncio.wait_for(c.screenshot(), 30)
                   Image.fromarray(px).convert("RGB").save("shots/5-vnc-view.png")
